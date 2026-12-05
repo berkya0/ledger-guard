@@ -5,6 +5,7 @@ import com.berkaykomur.transferservice.dto.AccountLedgerSummaryResponse;
 import com.berkaykomur.transferservice.dto.LedgerEntryResponse;
 import com.berkaykomur.transferservice.entity.AccountLedger;
 import com.berkaykomur.transferservice.entity.EntryType;
+import com.berkaykomur.transferservice.mapper.LedgerMapper;
 import com.berkaykomur.transferservice.repository.AccountLedgerRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +25,7 @@ import java.util.UUID;
 public class LedgerService {
 
     private final AccountLedgerRepository accountLedgerRepository;
+    private final LedgerMapper ledgerMapper;
 
     @Transactional
     public void recordInitialBalance(AccountCreatedEvent event) {
@@ -51,15 +53,13 @@ public class LedgerService {
     public AccountLedgerSummaryResponse getAccountLedgerSummary(UUID accountId, Pageable pageable) {
         BigDecimal netBalance = accountLedgerRepository.calculateNetBalanceByAccountId(accountId);
         Page<LedgerEntryResponse> entryPage = accountLedgerRepository.findAllByAccountId(accountId, pageable)
-                .map(entry -> new LedgerEntryResponse(
-                        entry.getId(),
-                        entry.getAccountId(),
-                        entry.getTransferId(),
-                        entry.getAmount(),
-                        entry.getEntryType(),
-                        entry.getCreatedAt()
-                ));
+                .map(ledgerMapper::toResponse);
 
-        return new AccountLedgerSummaryResponse(accountId, netBalance,entryPage.getContent().size() ,new PagedModel<>(entryPage));
+        return new AccountLedgerSummaryResponse(
+                accountId,
+                netBalance,
+                entryPage.getContent().size(),
+                new PagedModel<>(entryPage)
+        );
     }
 }

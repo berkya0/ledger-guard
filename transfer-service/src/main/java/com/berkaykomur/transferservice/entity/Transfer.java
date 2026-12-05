@@ -33,7 +33,8 @@ public class Transfer {
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
-    private TransferStatus status;
+    @Builder.Default
+    private TransferStatus status=TransferStatus.INITIATED;
 
     @Column(name = "failure_reason")
     private String failureReason;

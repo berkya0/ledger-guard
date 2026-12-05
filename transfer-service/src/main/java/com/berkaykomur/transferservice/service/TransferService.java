@@ -10,6 +10,7 @@ import com.berkaykomur.transferservice.entity.Transfer;
 import com.berkaykomur.transferservice.entity.TransferStatus;
 import com.berkaykomur.transferservice.exception.SameAccountTransferException;
 import com.berkaykomur.transferservice.exception.TransferNotFoundException;
+import com.berkaykomur.transferservice.mapper.TransferMapper;
 import com.berkaykomur.transferservice.repository.AccountLedgerRepository;
 import com.berkaykomur.transferservice.repository.TransferRepository;
 import lombok.RequiredArgsConstructor;
@@ -29,8 +30,8 @@ public class TransferService {
 
     private final TransferRepository transferRepository;
     private final ApplicationEventPublisher eventPublisher;
-
     private final AccountLedgerRepository accountLedgerRepository;
+    private final TransferMapper transferMapper;
 
     @Transactional
     public TransferResponse initiateTransfer(CreateTransferRequest request) {
@@ -38,12 +39,7 @@ public class TransferService {
             throw new SameAccountTransferException("Sender and receiver account IDs cannot be the same.");
         }
 
-        Transfer transfer = Transfer.builder()
-                .senderAccountId(request.senderAccountId())
-                .receiverAccountId(request.receiverAccountId())
-                .amount(request.amount())
-                .status(TransferStatus.INITIATED)
-                .build();
+        Transfer transfer = transferMapper.toEntity(request);
 
         Transfer savedTransfer = transferRepository.save(transfer);
         log.info("Transfer record saved with status INITIATED: transferId={}", savedTransfer.getId());
@@ -55,16 +51,9 @@ public class TransferService {
                 savedTransfer.getAmount()
         );
 
-        TransferInitiatedEvent event = new TransferInitiatedEvent(
-                savedTransfer.getId(),
-                savedTransfer.getSenderAccountId(),
-                savedTransfer.getReceiverAccountId(),
-                savedTransfer.getAmount()
-        );
+        eventPublisher.publishEvent(transferMapper.toInitiatedEvent(savedTransfer));
 
-        eventPublisher.publishEvent(event);
-
-        return mapToResponse(savedTransfer);
+        return transferMapper.toResponse(savedTransfer);
     }
 
     @Transactional
@@ -122,18 +111,6 @@ public class TransferService {
         Transfer transfer = transferRepository.findByIdAndIsActiveTrue(transferId)
                 .orElseThrow(() -> new TransferNotFoundException("Transfer not found with ID: " + transferId));
 
-        return mapToResponse(transfer);
-    }
-
-    private TransferResponse mapToResponse(Transfer transfer) {
-        return new TransferResponse(
-                transfer.getId(),
-                transfer.getSenderAccountId(),
-                transfer.getReceiverAccountId(),
-                transfer.getAmount(),
-                transfer.getStatus(),
-                transfer.getFailureReason(),
-                transfer.getCreatedAt()
-        );
+        return transferMapper.toResponse(transfer);
     }
 }
