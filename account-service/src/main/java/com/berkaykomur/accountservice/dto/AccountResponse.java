@@ -9,6 +9,7 @@ public record AccountResponse(
         String ownerName,
         BigDecimal balance,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        Long version
 ) {
 }

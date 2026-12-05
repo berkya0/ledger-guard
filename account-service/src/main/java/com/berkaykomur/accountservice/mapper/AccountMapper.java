@@ -16,4 +16,5 @@ public interface AccountMapper {
     Account toEntity(AccountRequest request);
 
     AccountResponse toResponse(Account account);
+
 }

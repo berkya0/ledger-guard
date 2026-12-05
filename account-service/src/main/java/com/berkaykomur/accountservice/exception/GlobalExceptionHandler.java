@@ -17,8 +17,8 @@ import java.util.Map;
 @Slf4j
 public class GlobalExceptionHandler {
 
-    @ExceptionHandler(BaseException.class)
-    public ResponseEntity<ApiError> handleBaseException(BaseException e, HttpServletRequest request) {
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<ApiError> handleBusinessException(BusinessException e, HttpServletRequest request) {
         HttpStatus status = resolveHttpStatus(e);
         log.warn("Business rule violation [{}]: {} | Path: {}", e.getErrorCode(), e.getMessage(), request.getRequestURI());
 
@@ -32,18 +32,19 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(status).body(apiError);
     }
 
-    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
-    public ResponseEntity<ApiError> handleOptimisticLock(ObjectOptimisticLockingFailureException e, HttpServletRequest request) {
-        log.warn("Optimistic lock conflict occurred | Path: {}", request.getRequestURI());
+    @ExceptionHandler(BaseException.class)
+    public ResponseEntity<ApiError> handleBaseException(BaseException e, HttpServletRequest request) {
+        HttpStatus status = resolveHttpStatus(e);
+        log.warn("Application exception [{}]: {} | Path: {}", e.getErrorCode(), e.getMessage(), request.getRequestURI());
 
         ApiError apiError = ApiError.builder()
-                .errorCode("OPTIMISTIC_LOCK_CONFLICT")
-                .status(HttpStatus.CONFLICT.value())
+                .errorCode(e.getErrorCode())
+                .status(status.value())
                 .path(request.getRequestURI())
-                .message("Account record was updated by another transaction. Please retry.")
+                .message(e.getMessage())
                 .build();
 
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(apiError);
+        return ResponseEntity.status(status).body(apiError);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -84,7 +85,9 @@ public class GlobalExceptionHandler {
     }
 
     private HttpStatus resolveHttpStatus(BaseException e) {
-
+        if (e instanceof OptimisticLockConflictException) {
+            return HttpStatus.CONFLICT;
+        }
         if (e instanceof InsufficientBalanceException) {
             return HttpStatus.UNPROCESSABLE_CONTENT;
         }
@@ -100,6 +103,6 @@ public class GlobalExceptionHandler {
         if (e instanceof AccountAlreadyDeactivatedException) {
             return HttpStatus.BAD_REQUEST;
         }
-        return HttpStatus.INTERNAL_SERVER_ERROR;
+        return HttpStatus.BAD_REQUEST;
     }
 }

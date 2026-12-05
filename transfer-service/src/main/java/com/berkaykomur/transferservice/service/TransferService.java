@@ -1,7 +1,6 @@
 package com.berkaykomur.transferservice.service;
 
 import com.berkaykomur.transferservice.dto.CreateTransferRequest;
-import com.berkaykomur.transferservice.dto.TransferInitiatedEvent;
 import com.berkaykomur.transferservice.dto.TransferResponse;
 import com.berkaykomur.transferservice.dto.TransferResultEvent;
 import com.berkaykomur.transferservice.entity.AccountLedger;

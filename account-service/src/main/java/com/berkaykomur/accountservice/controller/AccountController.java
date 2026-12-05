@@ -2,6 +2,7 @@ package com.berkaykomur.accountservice.controller;
 
 import com.berkaykomur.accountservice.dto.AccountRequest;
 import com.berkaykomur.accountservice.dto.AccountResponse;
+import com.berkaykomur.accountservice.dto.ReconcileAccountRequest;
 import com.berkaykomur.accountservice.service.AccountService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -55,5 +56,12 @@ public class AccountController {
     public ResponseEntity<Void> deleteAccount(@PathVariable UUID accountId) {
         accountService.deleteAccount(accountId);
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/reconcile")
+    public ResponseEntity<AccountResponse> reconcileAccount(
+            @PathVariable UUID id,
+            @Valid @RequestBody ReconcileAccountRequest request) {
+        return ResponseEntity.ok(accountService.reconcileAccount(id, request));
     }
 }

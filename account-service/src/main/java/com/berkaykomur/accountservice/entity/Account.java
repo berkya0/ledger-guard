@@ -6,7 +6,6 @@ import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
-import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -16,7 +15,6 @@ import java.util.UUID;
 @Table(name = "accounts")
 @Getter
 @Setter
-@EntityListeners(AuditingEntityListener.class)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor
 @Builder
@@ -34,7 +32,7 @@ public class Account {
     @Column(name = "owner_name", nullable = false, length = 100)
     private String ownerName;
 
-    @Column(name = "balance", nullable = false, precision = 19, scale = 4)
+    @Column(name = "balance", nullable = false, precision = 19, scale = 2)
     @Builder.Default
     private BigDecimal balance=BigDecimal.ZERO;
 
@@ -69,5 +67,12 @@ public class Account {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             throw new InvalidTransferAmountException("Transfer amount must be greater than zero.");
         }
+    }
+
+    public void reconcileBalance(BigDecimal targetBalance) {
+        if (targetBalance == null || targetBalance.compareTo(BigDecimal.ZERO) < 0) {
+            throw new InvalidTransferAmountException("Reconciled balance cannot be negative or null.");
+        }
+        this.balance = targetBalance;
     }
 }

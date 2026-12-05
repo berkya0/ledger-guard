@@ -19,6 +19,12 @@ public class TransferEventConsumer {
             errorHandler = "transferErrorHandler"
     )
     public void handleTransferInitiated(TransferRequest request) {
+
+        try {
+            Thread.sleep(10000); // 10 saniye gecikme
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         log.info("Received transfer initiated event: transferId={}, senderAccountId={}, receiverAccountId={}, amount={}",
                 request.transferId(),
                 request.senderAccountId(),

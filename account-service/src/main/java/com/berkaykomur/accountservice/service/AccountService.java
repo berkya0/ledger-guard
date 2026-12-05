@@ -3,12 +3,13 @@ package com.berkaykomur.accountservice.service;
 import com.berkaykomur.accountservice.dto.*;
 import com.berkaykomur.accountservice.entity.Account;
 import com.berkaykomur.accountservice.entity.ProcessedTransfer;
-import com.berkaykomur.accountservice.exception.AccountAlreadyDeactivatedException;
-import com.berkaykomur.accountservice.exception.AccountNotFoundException;
-import com.berkaykomur.accountservice.exception.SameAccountTransferException;
+import com.berkaykomur.accountservice.entity.ReconciliationLog;
+import com.berkaykomur.accountservice.exception.*;
 import com.berkaykomur.accountservice.mapper.AccountMapper;
+import com.berkaykomur.accountservice.mapper.ReconciliationMapper;
 import com.berkaykomur.accountservice.repository.AccountRepository;
 import com.berkaykomur.accountservice.repository.ProcessedTransferRepository;
+import com.berkaykomur.accountservice.repository.ReconciliationLogRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -30,6 +32,8 @@ public class AccountService {
     private final AccountRepository accountRepository;
     private final ProcessedTransferRepository processedTransferRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final ReconciliationLogRepository reconciliationLogRepository;
+    private final ReconciliationMapper reconciliationMapper;
 
     @Transactional
     public AccountResponse createAccount(AccountRequest request) {
@@ -70,6 +74,10 @@ public class AccountService {
             throw new AccountAlreadyDeactivatedException(
                     "Account is already deactivated: " + accountId);
         }
+        if (account.getBalance().compareTo(BigDecimal.ZERO) > 0) {
+            throw new AccountHasRemainingBalanceException(
+                    "Cannot deactivate account with non-zero balance: " + account.getBalance());
+        }
 
         account.setActive(false);
         accountRepository.save(account);
@@ -102,6 +110,34 @@ public class AccountService {
 
         processedTransferRepository.save(new ProcessedTransfer(request.transferId(), Instant.now()));
         eventPublisher.publishEvent(TransferResultEvent.completed(request.transferId()));
+    }
+
+    @Transactional
+    public AccountResponse reconcileAccount(UUID accountId, ReconcileAccountRequest request) {
+        Account account = accountRepository.findByIdAndIsActiveTrue(accountId)
+                .orElseThrow(() -> new AccountNotFoundException("Account not found with id: " + accountId));
+
+        // 1. Idempotency kontrolü: Aynı repairKey daha önce işlendiyse bakiyeyi tekrar ezme
+        if (reconciliationLogRepository.existsByRepairKey(request.repairKey())) {
+            return accountMapper.toResponse(account);
+        }
+
+        // 2. Optimistic Locking kontrolü: Denetçinin gördüğü sürümden sonra işlem yapılmışsa 409 dön
+        if (!Objects.equals(account.getVersion(), request.expectedVersion())) {
+            throw new OptimisticLockConflictException(
+                    String.format("Version conflict for account %s. Expected: %d, actual: %d",
+                            accountId, request.expectedVersion(), account.getVersion())
+            );
+        }
+
+        ReconciliationLog reconciliationLog = reconciliationMapper.toReconciliationLog(account, request);
+
+        account.reconcileBalance(request.expectedBalance());
+        Account savedAccount = accountRepository.save(account);
+        reconciliationLogRepository.save(reconciliationLog);
+
+
+        return accountMapper.toResponse(savedAccount);
     }
 
 }
