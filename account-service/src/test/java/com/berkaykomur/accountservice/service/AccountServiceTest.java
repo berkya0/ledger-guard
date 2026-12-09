@@ -2,16 +2,25 @@ package com.berkaykomur.accountservice.service;
 
 import com.berkaykomur.accountservice.dto.AccountRequest;
 import com.berkaykomur.accountservice.dto.AccountResponse;
+import com.berkaykomur.accountservice.dto.AccountCreatedEvent;
+import com.berkaykomur.accountservice.dto.ReconcileAccountRequest;
 import com.berkaykomur.accountservice.dto.TransferRequest;
+import com.berkaykomur.accountservice.dto.TransferResultEvent;
 import com.berkaykomur.accountservice.entity.Account;
 import com.berkaykomur.accountservice.entity.ProcessedTransfer;
+import com.berkaykomur.accountservice.entity.ReconciliationLog;
+import com.berkaykomur.accountservice.exception.AccountHasRemainingBalanceException;
 import com.berkaykomur.accountservice.exception.AccountAlreadyDeactivatedException;
 import com.berkaykomur.accountservice.exception.AccountNotFoundException;
 import com.berkaykomur.accountservice.exception.InsufficientBalanceException;
+import com.berkaykomur.accountservice.exception.OptimisticLockConflictException;
 import com.berkaykomur.accountservice.exception.SameAccountTransferException;
 import com.berkaykomur.accountservice.mapper.AccountMapper;
+import com.berkaykomur.accountservice.mapper.ReconciliationMapper;
 import com.berkaykomur.accountservice.repository.AccountRepository;
 import com.berkaykomur.accountservice.repository.ProcessedTransferRepository;
+import com.berkaykomur.accountservice.repository.ReconciliationLogRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -47,6 +56,15 @@ class AccountServiceTest {
     @Mock
     private ProcessedTransferRepository processedTransferRepository;
 
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+
+    @Mock
+    private ReconciliationLogRepository reconciliationLogRepository;
+
+    @Mock
+    private ReconciliationMapper reconciliationMapper;
+
     @InjectMocks
     private AccountService accountService;
 
@@ -58,14 +76,44 @@ class AccountServiceTest {
         AccountResponse response = response(savedAccount);
 
         when(accountMapper.toEntity(request)).thenReturn(account);
-        when(accountRepository.save(account)).thenReturn(savedAccount);
+        when(accountRepository.saveAndFlush(account)).thenReturn(savedAccount);
         when(accountMapper.toResponse(savedAccount)).thenReturn(response);
 
         assertThat(accountService.createAccount(request)).isSameAs(response);
 
         verify(accountMapper).toEntity(request);
-        verify(accountRepository).save(account);
+        verify(accountRepository).saveAndFlush(account);
         verify(accountMapper).toResponse(savedAccount);
+    }
+
+    @Test
+    void createAccount_publishesCreatedEventWhenInitialBalanceIsPositive() {
+        UUID accountId = UUID.randomUUID();
+        AccountRequest request = new AccountRequest("Alice", new BigDecimal("25.00"));
+        Account account = account(accountId, "Alice", new BigDecimal("25.00"));
+        AccountResponse response = response(account);
+
+        when(accountMapper.toEntity(request)).thenReturn(account);
+        when(accountRepository.saveAndFlush(account)).thenReturn(account);
+        when(accountMapper.toResponse(account)).thenReturn(response);
+
+        assertThat(accountService.createAccount(request)).isSameAs(response);
+
+        verify(eventPublisher).publishEvent(new AccountCreatedEvent(accountId, new BigDecimal("25.00")));
+    }
+
+    @Test
+    void createAccount_doesNotPublishCreatedEventWhenInitialBalanceIsZero() {
+        AccountRequest request = new AccountRequest("Alice", BigDecimal.ZERO);
+        Account account = account("Alice", BigDecimal.ZERO);
+
+        when(accountMapper.toEntity(request)).thenReturn(account);
+        when(accountRepository.saveAndFlush(account)).thenReturn(account);
+        when(accountMapper.toResponse(account)).thenReturn(response(account));
+
+        accountService.createAccount(request);
+
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     @Test
@@ -156,6 +204,19 @@ class AccountServiceTest {
     }
 
     @Test
+    void deleteAccount_throwsWhenAccountHasRemainingBalance() {
+        UUID accountId = UUID.randomUUID();
+        Account account = account(accountId, "Alice", BigDecimal.ONE);
+        when(accountRepository.findByIdAndIsActiveTrue(accountId)).thenReturn(Optional.of(account));
+
+        assertThatThrownBy(() -> accountService.deleteAccount(accountId))
+                .isInstanceOf(AccountHasRemainingBalanceException.class);
+
+        assertThat(account.isActive()).isTrue();
+        verify(accountRepository, never()).save(any(Account.class));
+    }
+
+    @Test
     void applyTransfer_debitsCreditsAndPersistsTransfer() {
         UUID transferId = UUID.randomUUID();
         UUID senderId = UUID.randomUUID();
@@ -179,6 +240,27 @@ class AccountServiceTest {
         verify(processedTransferRepository).save(transferCaptor.capture());
         assertThat(transferCaptor.getValue().getTransferId()).isEqualTo(transferId);
         assertThat(transferCaptor.getValue().getProcessedAt()).isNotNull();
+    }
+
+    @Test
+    void applyTransfer_publishesCompletedResultEvent() {
+        UUID transferId = UUID.randomUUID();
+        UUID senderId = UUID.randomUUID();
+        UUID receiverId = UUID.randomUUID();
+        TransferRequest request = new TransferRequest(transferId, senderId, receiverId, BigDecimal.ONE);
+        when(processedTransferRepository.existsById(transferId)).thenReturn(false);
+        when(accountRepository.findByIdAndIsActiveTrue(senderId))
+                .thenReturn(Optional.of(account(senderId, "Alice", BigDecimal.TEN)));
+        when(accountRepository.findByIdAndIsActiveTrue(receiverId))
+                .thenReturn(Optional.of(account(receiverId, "Bob", BigDecimal.ZERO)));
+
+        accountService.applyTransfer(request);
+
+        ArgumentCaptor<TransferResultEvent> eventCaptor = ArgumentCaptor.forClass(TransferResultEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        assertThat(eventCaptor.getValue().transferId()).isEqualTo(transferId);
+        assertThat(eventCaptor.getValue().success()).isTrue();
+        assertThat(eventCaptor.getValue().failureReason()).isNull();
     }
 
     @Test
@@ -284,6 +366,69 @@ class AccountServiceTest {
         verify(processedTransferRepository, never()).save(any(ProcessedTransfer.class));
     }
 
+    @Test
+    void reconcileAccount_updatesBalanceAndPersistsReconciliationLog() {
+        UUID accountId = UUID.randomUUID();
+        Account account = account(accountId, "Alice", new BigDecimal("10.00"));
+        account.setVersion(3L);
+        ReconcileAccountRequest request = new ReconcileAccountRequest(
+                new BigDecimal("12.50"), 3L, "repair-123");
+        AccountResponse response = response(account);
+        ReconciliationLog log = ReconciliationLog.builder().repairKey(request.repairKey()).build();
+
+        when(accountRepository.findByIdAndIsActiveTrue(accountId)).thenReturn(Optional.of(account));
+        when(reconciliationLogRepository.existsByRepairKey(request.repairKey())).thenReturn(false);
+        when(reconciliationMapper.toReconciliationLog(account, request)).thenReturn(log);
+        when(accountRepository.save(account)).thenReturn(account);
+        when(accountMapper.toResponse(account)).thenReturn(response);
+
+        assertThat(accountService.reconcileAccount(accountId, request)).isSameAs(response);
+
+        assertThat(account.getBalance()).isEqualByComparingTo("12.50");
+        verify(accountRepository).save(account);
+        verify(reconciliationLogRepository).save(log);
+    }
+
+    @Test
+    void reconcileAccount_returnsCurrentAccountForPreviouslyProcessedRepairKey() {
+        UUID accountId = UUID.randomUUID();
+        Account account = account(accountId, "Alice", new BigDecimal("10.00"));
+        ReconcileAccountRequest request = new ReconcileAccountRequest(
+                new BigDecimal("12.50"), 1L, "repair-123");
+        AccountResponse response = response(account);
+
+        when(accountRepository.findByIdAndIsActiveTrue(accountId)).thenReturn(Optional.of(account));
+        when(reconciliationLogRepository.existsByRepairKey(request.repairKey())).thenReturn(true);
+        when(accountMapper.toResponse(account)).thenReturn(response);
+
+        assertThat(accountService.reconcileAccount(accountId, request)).isSameAs(response);
+
+        assertThat(account.getBalance()).isEqualByComparingTo("10.00");
+        verify(reconciliationMapper, never()).toReconciliationLog(any(Account.class), any(ReconcileAccountRequest.class));
+        verify(accountRepository, never()).save(any(Account.class));
+        verify(reconciliationLogRepository, never()).save(any(ReconciliationLog.class));
+    }
+
+    @Test
+    void reconcileAccount_throwsOnVersionConflictWithoutPersistingChanges() {
+        UUID accountId = UUID.randomUUID();
+        Account account = account(accountId, "Alice", new BigDecimal("10.00"));
+        account.setVersion(4L);
+        ReconcileAccountRequest request = new ReconcileAccountRequest(
+                new BigDecimal("12.50"), 3L, "repair-123");
+
+        when(accountRepository.findByIdAndIsActiveTrue(accountId)).thenReturn(Optional.of(account));
+        when(reconciliationLogRepository.existsByRepairKey(request.repairKey())).thenReturn(false);
+
+        assertThatThrownBy(() -> accountService.reconcileAccount(accountId, request))
+                .isInstanceOf(OptimisticLockConflictException.class);
+
+        assertThat(account.getBalance()).isEqualByComparingTo("10.00");
+        verify(reconciliationMapper, never()).toReconciliationLog(any(Account.class), any(ReconcileAccountRequest.class));
+        verify(accountRepository, never()).save(any(Account.class));
+        verify(reconciliationLogRepository, never()).save(any(ReconciliationLog.class));
+    }
+
     private static Account account(String ownerName, BigDecimal balance) {
         return account(UUID.randomUUID(), ownerName, balance);
     }
@@ -299,6 +444,6 @@ class AccountServiceTest {
     private static AccountResponse response(Account account) {
         Instant createdAt = Instant.parse("2026-01-01T00:00:00Z");
         return new AccountResponse(
-                account.getId(), account.getOwnerName(), account.getBalance(), createdAt, createdAt);
+                account.getId(), account.getOwnerName(), account.getBalance(), createdAt, createdAt, 1L);
     }
 }
