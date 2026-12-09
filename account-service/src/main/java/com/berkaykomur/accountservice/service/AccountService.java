@@ -15,6 +15,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -84,6 +86,13 @@ public class AccountService {
     }
 
     @Transactional
+    @Retryable(
+            includes = ObjectOptimisticLockingFailureException.class,
+            maxRetries = 3,
+            delay = 50,
+            jitter = 25,
+            multiplier = 2.0
+    ) //çakışmaları önlemek için optimistik kilitleme hatalarında yeniden deneme
     public void applyTransfer(TransferRequest request) {
         if (processedTransferRepository.existsById(request.transferId())) {
             log.warn("Transfer with ID {} has already been processed. Skipping duplicate event.", request.transferId());
